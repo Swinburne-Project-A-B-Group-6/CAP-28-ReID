@@ -1,31 +1,7 @@
 from itertools import combinations
-from pathlib import Path
-import cv2
 import numpy as np
-from openvino import Core
-from track_video import Track
 
-
-class AppearanceEncoder:
-    """Create unit-length whole-person embeddings using the OpenVINO retail model."""
-
-    def __init__(self, model: Path, threads: int):
-        self.model = Core().compile_model(
-            str(model),
-            "CPU",
-            {"INFERENCE_NUM_THREADS": threads, "PERFORMANCE_HINT": "LATENCY"},
-        )
-        self.input = self.model.input(0)
-        self.output = self.model.output(0)
-        _, _, self.height, self.width = self.input.shape
-        self.dtype = self.input.element_type.to_dtype()
-
-    def __call__(self, crop):
-        resized = cv2.resize(crop, (self.width, self.height))
-        tensor = np.ascontiguousarray(resized.transpose(2, 0, 1)[None], dtype=self.dtype)
-        vector = self.model([tensor])[self.output].ravel().astype(np.float32)
-        magnitude = np.linalg.norm(vector)
-        return vector / magnitude if magnitude > 0 else None
+from elasticid import Track
 
 
 def appearance_samples(track: Track):

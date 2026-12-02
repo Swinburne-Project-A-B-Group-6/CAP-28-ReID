@@ -6,48 +6,69 @@
 
 ## Run Re-ID on synchronized recordings
 
-The `AI/` pipeline takes the synchronized clips from one session. It uses
-YOLO11n to detect people, ByteTrack to assign local IDs in each camera, and
-OpenVINO's `person-reidentification-retail-0277` model to compare appearance
-across cameras. It writes browser-ready MP4 files and a separate tracking JSON
-with camera metadata and per-frame bounding boxes by Global ID.
+The `AI/` pipeline takes synchronized clips from one session. It runs
+the team's ElasticID pipeline, including its YOLO26m
+detector, tracker, and INT8 encoder. The project uses the encoder's output
+to match IDs across cameras. It writes tracking JSON with camera metadata
+and bounding boxes at the analysis frame rate.
 
-From the repository root, set up the CPU environment in PowerShell with Python 3.10.
+The ElasticID runtime is in `AI/elasticid_rt/`. Git tracks the two ONNX
+models in `AI/models/` (`reid_student_int8.onnx` and
+`det_mix_yolo26m_1024.onnx`).
+
+On each machine, create the CPU environment from its installed Python
+3.12, 3.13, or 3.14. Run these commands in PowerShell from the repository
+root after cloning or pulling the project. Git ignores `AI/.venv`.
 
 ```powershell
+python --version
 python -m venv AI/.venv
-$python = 'AI/.venv/Scripts/python.exe'
-& $python -m pip install --upgrade pip
-& $python -m pip install torch==2.8.0 torchvision==0.23.0 --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple
-& $python -m pip install -r AI/requirements.txt
+$reidPython = 'AI/.venv/Scripts/python.exe'
+& $reidPython -m pip install -r AI/requirements.txt
 ```
 
-Run the pipeline once with all three recordings. The first run downloads the
-model weights to `AI/models/` and exports the detector to OpenVINO for CPU runs.
-The videos should start at the same time and have
-the same duration. The pipeline transcodes them to 12 FPS by default.
+Run the pipeline once with all three recordings. The videos should start at
+the same time and have the same duration. The pipeline reads 12 frames per
+second by default.
 
 ```powershell
-& $python AI/run_reid.py `
+& $reidPython AI/run_reid.py `
   --camera 'CAM-01=D:/videos/cam1.mp4' `
   --camera 'CAM-02=D:/videos/cam2.mp4' `
   --camera 'CAM-03=D:/videos/cam3.mp4' `
-  --output AI/output/my-session
+  --tracking AI/output/my-session.json
 ```
 
-The command saves the videos to `AI/output/my-session/` and the tracking data
-to `AI/output/my-session.json`. Use `--tracking` to specify a different JSON path.
+The command saves the tracking data to `AI/output/my-session.json`.
 
-Start the local dashboard with `npm.cmd --prefix frontend run dev` after installing
-the frontend and AI dependencies. Click **Open video folder** and choose the
-folder with synchronized camera videos. The dashboard runs the AI pipeline,
-plays the converted MP4s, and replaces `frontend/public/tracking.json` after a
+Install the frontend dependencies with `npm.cmd --prefix frontend ci`, then
+start the local dashboard with `npm.cmd --prefix frontend run dev`. Click
+**Open video folder** and choose the
+folder with synchronized camera videos. Use recordings your browser can play,
+such as H.264 MP4 or WebM. The dashboard runs the AI pipeline,
+plays the original recordings, and replaces `frontend/public/tracking.json` after a
 successful run. It assigns camera IDs in filename order. On a failed run it
 keeps the last successful tracking file. The local server is required for
 processing, including when testing a build with `npm.cmd --prefix frontend run preview`.
 
-The default Re-ID model and threshold are a baseline. Similar clothing and long occlusions
-can cause incorrect matches or split a person into multiple Global IDs.
+### CPU demo on a laptop
+
+To analyze six frames per second, start the dashboard from the repository root.
+
+```powershell
+$env:REID_FPS = '6'
+npm.cmd --prefix frontend run dev
+```
+
+Use short, synchronized recordings for the demo. At 6 FPS, 6 seconds of
+footage per camera takes 36 frames to process. The dashboard plays videos
+at their original frame rate and draws boxes from the analysis samples.
+Use `Remove-Item Env:REID_FPS` before restarting to restore 12 FPS for analysis.
+For the Python command, the equivalent flag is `--fps 6`.
+
+The cross-camera similarity threshold is 0.65. Use `--match-threshold` to
+compare alternatives from the CLI. Similar clothing and long occlusions can
+cause incorrect matches or split a person into multiple IDs.
 
 ---
 

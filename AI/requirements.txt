@@ -1,4 +1,6 @@
-ultralytics==8.3.230
-openvino>=2025.3,<2026
+# ElasticID runtime for the dashboard and CLI.
+onnxruntime>=1.20,<2
+numpy>=1.24
+scipy>=1.10,<2
+opencv-python-headless>=4.8
 imageio-ffmpeg>=0.6,<1
-lap>=0.5.12,<1

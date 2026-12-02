@@ -1,6 +1,9 @@
 /AI/.venv/
+/AI/.runtime/
 /AI/**/__pycache__/
-/AI/**/models/
+/AI/**/models/*
+!/AI/models/det_mix_yolo26m_1024.onnx
+!/AI/models/reid_student_int8.onnx
 /AI/**/output/
 /frontend/**/node_modules/
 /frontend/**/dist/

@@ -5,9 +5,9 @@ const props = defineProps({
   session: { type: Object, required: true },
   selectedIds: { type: Set, required: true }
 })
-const emit = defineEmits(['frame'])
+const emit = defineEmits(['frame', 'video-error'])
 
-const { cameras, fps, tracks } = props.session
+const { cameras, fps: analysisFps, tracks } = props.session
 const videos = []
 const frameCallbacks = []
 const frameIndexes = ref(cameras.map(() => null))
@@ -44,9 +44,7 @@ onMounted(() => {
     if (typeof video.requestVideoFrameCallback !== 'function') return
 
     function updateFrame(_now, { mediaTime }) {
-      const frame = Math.round(mediaTime * fps)
-      frameIndexes.value[index] = frame
-      if (index === 0) emit('frame', frame)
+      setTrackingFrame(mediaTime, index)
       frameCallbacks[index] = video.requestVideoFrameCallback(updateFrame)
     }
 
@@ -58,12 +56,15 @@ onBeforeUnmount(() => {
   frameCallbacks.forEach((callback, index) => videos[index].cancelVideoFrameCallback(callback))
 })
 
+function setTrackingFrame(time, index) {
+  const frame = Math.floor(time * analysisFps + 1e-6)
+  frameIndexes.value[index] = frame
+  if (index === 0) emit('frame', frame)
+}
+
 function handleTimeUpdate(event, index) {
   const video = event.currentTarget
-  if (typeof video.requestVideoFrameCallback !== 'function') {
-    frameIndexes.value[index] = Math.floor(video.currentTime * fps + 1e-6)
-    if (index === 0) emit('frame', frameIndexes.value[index])
-  }
+  if (typeof video.requestVideoFrameCallback !== 'function') setTrackingFrame(video.currentTime, index)
   if (index === 0) synchronizePlayback(video.currentTime)
 }
 
@@ -86,6 +87,7 @@ function synchronizePlayback(time) {
             :src="camera.src"
             @loadeddata="handleTimeUpdate($event, index)"
             @timeupdate="handleTimeUpdate($event, index)"
+            @error="emit('video-error', camera.id)"
             autoplay
             loop
             muted

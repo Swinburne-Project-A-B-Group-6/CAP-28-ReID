@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { createReadStream, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -12,6 +12,19 @@ const project = fileURLToPath(new URL('../', import.meta.url))
 const ai = join(project, 'AI')
 const publicDir = join(project, 'frontend', 'public')
 const api = '/api/reid'
+const videoTypes = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  wmv: 'video/x-ms-wmv',
+  mpg: 'video/mpeg',
+  mpeg: 'video/mpeg',
+  mts: 'video/mp2t',
+  m2ts: 'video/mp2t'
+}
 
 function reply(response, status, data) {
   if (response.destroyed) return
@@ -68,11 +81,11 @@ async function receiveVideos(request, folder, videos) {
 async function processVideos(folder, inputs) {
   const venv = join(ai, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']))
   const python = process.env.REID_PYTHON || (existsSync(venv) ? venv : 'python')
-  const output = join(folder, 'videos')
   const tracking = join(folder, 'tracking.json')
   const cameras = inputs.flatMap((input, index) => ['--camera', `CAM-${String(index + 1).padStart(2, '0')}=${input}`])
+  const fps = process.env.REID_FPS ? ['--fps', process.env.REID_FPS] : []
   try {
-    await run(python, [join(ai, 'run_reid.py'), ...cameras, '--output', output, '--tracking', tracking],
+    await run(python, [join(ai, 'run_reid.py'), ...fps, ...cameras, '--tracking', tracking],
       { cwd: project, windowsHide: true })
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('Python was not found. Set up the AI environment in README.md.')
@@ -82,7 +95,6 @@ async function processVideos(folder, inputs) {
 
   const json = await readFile(tracking, 'utf8')
   const data = JSON.parse(json)
-  await Promise.all(inputs.map((input) => rm(input)))
   const id = folder.split(/[\\/]/).at(-1)
   await mkdir(publicDir, { recursive: true })
   const pending = join(publicDir, `.${id}.tmp`)
@@ -100,7 +112,8 @@ async function processVideos(folder, inputs) {
 
 async function sendVideo(request, response, file) {
   const { size } = await stat(file)
-  const headers = { 'Accept-Ranges': 'bytes', 'Content-Type': 'video/mp4' }
+  const type = videoTypes[extname(file).slice(1)] ?? 'application/octet-stream'
+  const headers = { 'Accept-Ranges': 'bytes', 'Content-Type': type }
   let start = 0
   let end = size - 1
   if (request.headers.range) {
@@ -136,7 +149,7 @@ export function reidServer() {
       const camera = current.session.cameras.find(({ src }) => src === path)
       if (camera) {
         try {
-          await sendVideo(request, response, join(current.folder, 'videos', camera.file))
+          await sendVideo(request, response, join(current.folder, camera.file))
         } catch {
           if (!response.headersSent) reply(response, 404, { error: 'Video unavailable.' })
         }

@@ -62,6 +62,10 @@ function toggleSubject(id) {
   if (!selectedIds.value.delete(id)) selectedIds.value.add(id)
 }
 
+function showVideoError(cameraId) {
+  if (!loading.value) error.value = `Cannot play ${cameraId} in this browser. Use H.264 MP4 or WebM.`
+}
+
 async function openSession(event) {
   const files = [...event.target.files]
   event.target.value = ''
@@ -120,6 +124,7 @@ async function openSession(event) {
         :session="session"
         :selected-ids="selectedIds"
         @frame="frame = $event"
+        @video-error="showVideoError"
       />
       <section aria-labelledby="active-subjects">
         <header>
