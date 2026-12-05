@@ -1,7 +1,8 @@
 <script setup>
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import CameraFeeds from './components/CameraFeeds.vue'
 import TrackingEvents from './components/TrackingEvents.vue'
+import { formatSessionDate } from './trackingTime.js'
 
 const videoExtension = /\.(avi|mp4|mov|mkv|webm|m4v|mpg|mpeg|wmv|mts|m2ts)$/i
 
@@ -12,6 +13,11 @@ const selectedIds = ref(new Set())
 const subjectSlots = shallowRef([])
 const loading = ref(false)
 const error = ref('')
+const playing = ref(true)
+const pendingBoxes = shallowRef(null)
+let activeRequest
+
+onBeforeUnmount(() => activeRequest?.abort())
 
 const trackingGraceFrames = computed(() => Math.round((session.value?.fps ?? 0) / 2))
 
@@ -63,7 +69,87 @@ function toggleSubject(id) {
 }
 
 function showVideoError(cameraId) {
-  if (!loading.value) error.value = `Cannot play ${cameraId} in this browser. Use H.264 MP4 or WebM.`
+  if (session.value) {
+    error.value = `Cannot play ${cameraId} in this browser. Use H.264 MP4 or WebM.`
+  }
+}
+
+function showSession(result) {
+  subjectSlots.value = []
+  session.value = result
+  sessionVersion.value++
+  frame.value = 0
+  selectedIds.value.clear()
+}
+
+function remapSelection(redirects) {
+  if (selectedIds.value.size) {
+    selectedIds.value = new Set([...selectedIds.value].flatMap((id) => (redirects[id] ?? [id]).map(String)))
+  }
+}
+
+async function readLiveSession(response, signal) {
+  let buffer = ''
+  const latestFrames = {}
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    signal.throwIfAborted()
+    const lines = (buffer + chunk).split('\n')
+    buffer = lines.pop()
+    for (const line of lines) {
+      if (!line) continue
+      const message = JSON.parse(line)
+      if (message.type === 'start') {
+        const makeCameraMap = () => Object.fromEntries(message.cameras.map(({ id }) => [id, {}]))
+        playing.value = false
+        pendingBoxes.value = reactive(makeCameraMap())
+        showSession(reactive({
+          startedAt: Date.now(),
+          fps: message.fps,
+          cameras: message.cameras,
+          tracks: makeCameraMap(),
+          groundPlane: message.groundPlane
+        }))
+      } else if (message.type === 'frame') {
+        const { cameraId, frame, boxes } = message
+        const tracks = session.value.tracks[cameraId]
+        const unnamed = pendingBoxes.value[cameraId]
+        const unassigned = []
+        for (const { id, box } of boxes) {
+          if (id === null) unassigned.push(box)
+          else (tracks[id] ??= {})[frame] = box
+        }
+        if (unassigned.length) unnamed[frame] = unassigned
+        for (const oldFrame of Object.keys(unnamed)) {
+          if (Number(oldFrame) < frame - session.value.fps * 4) delete unnamed[oldFrame]
+        }
+        const { cameras, fps } = session.value
+        latestFrames[cameraId] = frame
+        // Give frame results time to arrive before playback reaches them.
+        if (!playing.value && cameras.every(({ id }) => latestFrames[id] >= fps * 0.6)) {
+          playing.value = true
+        }
+      } else if (message.type === 'merge') {
+        for (const tracks of Object.values(session.value.tracks)) {
+          for (const [previous, [current]] of Object.entries(message.redirects)) {
+            if (!tracks[previous]) continue
+            Object.assign(tracks[current] ??= {}, tracks[previous])
+            delete tracks[previous]
+          }
+        }
+        remapSelection(message.redirects)
+      } else if (message.type === 'complete') {
+        for (const [index, camera] of message.session.cameras.entries()) {
+          session.value.cameras[index].frameCount = camera.frameCount
+          session.value.tracks[camera.id] = message.session.tracks[camera.id]
+        }
+        remapSelection(message.redirects)
+        return
+      } else if (message.type === 'error') {
+        throw new Error(message.error)
+      }
+    }
+  }
+  throw new Error('Live tracking ended before all cameras finished.')
 }
 
 async function openSession(event) {
@@ -71,6 +157,12 @@ async function openSession(event) {
   event.target.value = ''
   if (!files.length) return
 
+  activeRequest?.abort()
+  activeRequest = undefined
+  showSession(null)
+  pendingBoxes.value = null
+  playing.value = false
+  loading.value = false
   error.value = ''
   const videos = files.filter(({ name }) => videoExtension.test(name))
     .sort((a, b) => a.webkitRelativePath.localeCompare(b.webkitRelativePath, undefined, { numeric: true }))
@@ -78,29 +170,47 @@ async function openSession(event) {
     error.value = 'Choose a folder with at least two synchronized videos.'
     return
   }
+  if (videos.length > 3) {
+    error.value = 'Real-time tracking supports up to three cameras.'
+    return
+  }
 
+  const request = new AbortController()
+  activeRequest = request
   loading.value = true
   try {
     const metadata = videos.map(({ name, size }) => ({ size, extension: name.split('.').at(-1).toLowerCase() }))
     const response = await fetch('/api/reid', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', 'X-ReID-Videos': JSON.stringify(metadata) },
+      signal: request.signal,
+      headers: {
+        Accept: 'application/x-ndjson',
+        'Content-Type': 'application/octet-stream',
+        'X-ReID-Videos': JSON.stringify(metadata)
+      },
       body: new Blob(videos)
     })
-    if (!response.headers.get('content-type')?.includes('application/json')) {
+    request.signal.throwIfAborted()
+    const type = response.headers.get('content-type')
+    if (response.ok && type?.includes('application/x-ndjson')) {
+      await readLiveSession(response, request.signal)
+    } else if (!response.ok && type?.includes('application/json')) {
+      throw new Error((await response.json()).error)
+    } else {
       throw new Error('Run the local dashboard server to process videos.')
     }
-    const result = await response.json()
-    if (!response.ok) throw new Error(result.error)
-    subjectSlots.value = []
-    session.value = result
-    sessionVersion.value++
-    frame.value = 0
-    selectedIds.value.clear()
   } catch (cause) {
-    error.value = cause.message
+    if (request === activeRequest) {
+      showSession(null)
+      error.value = cause.message
+    }
   } finally {
-    loading.value = false
+    if (request === activeRequest) {
+      activeRequest = undefined
+      playing.value = true
+      pendingBoxes.value = null
+      loading.value = false
+    }
   }
 }
 </script>
@@ -108,14 +218,17 @@ async function openSession(event) {
 <template>
   <main>
     <header>
-      <h1>CAP-28 Multi-Camera Re-ID</h1>
+      <div>
+        <h1>CAP-28 Multi-Camera Re-ID</h1>
+        <p v-if="session" class="session-date">{{ formatSessionDate(session.startedAt) }}</p>
+      </div>
       <label class="file-picker">
-        {{ loading ? 'Processing…' : 'Open video folder' }}
-        <input type="file" webkitdirectory :disabled="loading" @change="openSession" />
+        Open video folder
+        <input type="file" webkitdirectory @change="openSession" />
       </label>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="loading" role="status">Running Re-ID. This can take a few minutes.</p>
+    <p v-if="loading && !playing" role="status">Starting real-time tracking…</p>
     <p v-else-if="!session && !error">Choose a folder containing synchronized camera videos.</p>
 
     <template v-if="session">
@@ -123,6 +236,8 @@ async function openSession(event) {
         :key="sessionVersion"
         :session="session"
         :selected-ids="selectedIds"
+        :playing="playing"
+        :pending-boxes="pendingBoxes"
         @frame="frame = $event"
         @video-error="showVideoError"
       />

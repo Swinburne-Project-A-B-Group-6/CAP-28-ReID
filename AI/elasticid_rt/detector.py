@@ -1,6 +1,6 @@
 """YOLO26m person detector (ONNX). Input: a BGR frame of any size. Output: person boxes (x1, y1, x2, y2) in frame pixels
-and confidences. Pre/post-processing reproduces Ultralytics' predict(): letterbox to 1280 x 1280 (grey 114 padding),
-RGB, /255, then decode output0 (1, 5, 33600) = (cx, cy, w, h, score) per anchor and class-agnostic NMS."""
+and confidences. Letterbox to the model's input size (grey 114 padding), convert to RGB, normalize by 255,
+then decode (cx, cy, w, h, score) for each anchor and apply class-agnostic NMS."""
 import cv2
 import numpy as np
 import onnxruntime as ort
@@ -35,7 +35,15 @@ class PersonDetector:
         so = ort.SessionOptions()
         if threads:
             so.intra_op_num_threads = int(threads)
-        self.session = ort.InferenceSession(str(path), so, providers=providers_for(device))
+            so.add_session_config_entry('session.intra_op.allow_spinning', '0')
+        providers = [
+            (provider, {'cudnn_conv_algo_search': 'HEURISTIC', 'cudnn_conv_use_max_workspace': '1'})
+            if provider == 'CUDAExecutionProvider' else provider
+            for provider in providers_for(device)
+        ]
+        self.session = ort.InferenceSession(str(path), so, providers=providers)
+        if device == 'cuda' and 'CUDAExecutionProvider' not in self.session.get_providers():
+            raise RuntimeError('CUDA could not start. Check the installed NVIDIA driver and CUDA libraries.')
         inp = self.session.get_inputs()[0]
         self.input_name = inp.name
         h, w = inp.shape[2], inp.shape[3]

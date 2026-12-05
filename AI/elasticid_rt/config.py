@@ -5,7 +5,7 @@ from pathlib import Path
 PACKAGE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = PACKAGE_DIR.parent / 'models'
 
-DET_MODEL = MODELS_DIR / 'det_mix_yolo26m_1024.onnx'     # YOLO26m person detector, fixed input 1x3x1280x1280
+DET_MODEL = MODELS_DIR / 'det_mix_yolo26m_640.onnx'      # YOLO26m person detector, fixed input 1x3x640x640
 REID_MODEL = MODELS_DIR / 'reid_student_int8.onnx'       # MobileNetV4 Re-ID student (student_site), INT8, Bx3x256x128 -> Bx512
 
 DEFAULT_DIM = 128            # embedding budget: first 128 of the 512 dims (nested; 32 / 64 / 128 / 256 / 512 all valid)

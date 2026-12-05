@@ -8,9 +8,11 @@ from .reid import ReIDEncoder, budget
 from .tracker import GMC, ElasticTracker
 
 
-def load_models(det_path=DET_MODEL, reid_path=REID_MODEL, device='auto', threads=0):
+def load_models(det_path=DET_MODEL, reid_path=REID_MODEL, device='auto', threads=0, encoder_device=None):
     """Load both ONNX models once; share them between Pipelines (ONNX Runtime sessions are thread-safe)."""
-    return PersonDetector(det_path, device=device, threads=threads), ReIDEncoder(reid_path, device=device, threads=threads)
+    detector = PersonDetector(det_path, device=device, threads=threads)
+    encoder = ReIDEncoder(reid_path, device=encoder_device or device, threads=threads)
+    return detector, encoder
 
 
 class Pipeline:

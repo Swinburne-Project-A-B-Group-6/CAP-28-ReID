@@ -46,6 +46,7 @@ class ReIDEncoder:
         so = ort.SessionOptions()
         if threads:
             so.intra_op_num_threads = int(threads)
+            so.add_session_config_entry('session.intra_op.allow_spinning', '0')
         self.session = ort.InferenceSession(str(path), so, providers=providers_for(device))
         inp, out = self.session.get_inputs()[0], self.session.get_outputs()[0]
         self.input_name, self.output_name = inp.name, out.name

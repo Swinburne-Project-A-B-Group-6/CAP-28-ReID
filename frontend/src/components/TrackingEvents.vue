@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { formatFrameTime } from '../trackingTime.js'
 
 const props = defineProps({
   session: { type: Object, required: true },
@@ -21,7 +22,7 @@ const events = computed(() => {
       timeline.push({ cameraId, id, frame: frames[0] })
       for (let index = 0; index < frames.length; index++) {
         const exitFrame = frames[index] + props.graceFrames + 1
-        const nextFrame = frames[index + 1] ?? frameCount
+        const nextFrame = frames[index + 1] ?? frameCount ?? props.frame + 1
         if (exitFrame < nextFrame) {
           timeline.push({ cameraId, id, frame: exitFrame, status: 'Exited' })
         }
@@ -45,13 +46,6 @@ const eventCounts = computed(() => statuses.map((status) => ({
   status,
   count: visibleEvents.value.filter((event) => event.status === status).length
 })))
-
-function formatTime(frame) {
-  const hundredths = Math.round(frame * 100 / props.session.fps)
-  const minutes = Math.floor(hundredths / 6000)
-  const seconds = ((hundredths % 6000) / 100).toFixed(2).padStart(5, '0')
-  return `${minutes}:${seconds}`
-}
 </script>
 
 <template>
@@ -83,7 +77,7 @@ function formatTime(frame) {
             <td colspan="4">No events yet</td>
           </tr>
           <tr v-for="event in visibleEvents" :key="event.cameraId + ':' + event.id + ':' + event.frame">
-            <td>{{ formatTime(event.frame) }}</td>
+            <td>{{ formatFrameTime(event.frame, session) }}</td>
             <td>{{ event.cameraId }}</td>
             <td>{{ event.id }}</td>
             <td>{{ event.status }}</td>

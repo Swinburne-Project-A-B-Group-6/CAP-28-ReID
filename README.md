@@ -1,238 +1,61 @@
-# CAP-28
-## Real-Time Person Re-Identification and Tracking on Edge Devices
+# CAP-28 Multi-Camera Re-ID
 
-**Project Category:** Research, Industry  
-**Location:** Hanoi
+CAP-28 is a prototype for tracking people across multiple cameras and giving the same person a shared ID. The dashboard uses synchronized recordings to simulate camera feeds and displays results as the videos play.
 
-## Run Re-ID on synchronized recordings
+## System requirements
 
-The `AI/` pipeline takes synchronized clips from one session. It runs
-the team's ElasticID pipeline, including its YOLO26m
-detector, tracker, and INT8 encoder. The project uses the encoder's output
-to match IDs across cameras. It writes tracking JSON with camera metadata
-and bounding boxes at the analysis frame rate.
+- **Software** — 64-bit Windows, Python 3.12–3.14, Node.js 22.12 or newer, and a browser that supports H.264 MP4.
+- **CPU-only setup** — The quick start runs both models on the CPU when CUDA is unavailable. Start with two short clips on a laptop. If detection falls behind, run `$env:REID_FPS = '6'` in PowerShell before starting the dashboard to reduce how many frames the AI analyzes.
+- **Tested GPU setup** — Intel Core i5-13400F and NVIDIA GeForce GTX 1060 (6 GB). The demo used three recordings, a 640 × 640 detector input, and a target of 9 analyzed frames per second per camera.
 
-The ElasticID runtime is in `AI/elasticid_rt/`. Git tracks the two ONNX
-models in `AI/models/` (`reid_student_int8.onnx` and
-`det_mix_yolo26m_1024.onnx`).
+Minimum CPU and RAM requirements for real-time tracking have yet to be measured. Performance depends on the hardware and the number of camera feeds.
 
-On each machine, create the CPU environment from its installed Python
-3.12, 3.13, or 3.14. Run these commands in PowerShell from the repository
-root after cloning or pulling the project. Git ignores `AI/.venv`.
+## Quick start on Windows
+
+### 1. Install and start the dashboard
+
+Once Python and Node.js are installed, clone this repository or download and extract its ZIP, then open PowerShell in the repository folder.
 
 ```powershell
-python --version
 python -m venv AI/.venv
-$reidPython = 'AI/.venv/Scripts/python.exe'
-& $reidPython -m pip install -r AI/requirements.txt
+& ./AI/.venv/Scripts/python.exe -m pip install -r AI/requirements.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run dev -- --open
 ```
 
-Run the pipeline once with all three recordings. The videos should start at
-the same time and have the same duration. The pipeline reads 12 frames per
-second by default.
+Leave the terminal running while you use the dashboard. If the browser does not open automatically, open the local address printed in the terminal (normally `http://localhost:5173`).
+
+### 2. Download a video set
+
+1. Open [CAP-28 demo videos](https://shorturl.at/wJd8q) and download **one** numbered folder (`1`, `2`, `3`, or `4`).
+2. If the download is a ZIP, extract it. Keep the clips from the same set together.
+3. On the dashboard, click **Open video folder** and select that extracted numbered folder. Playback starts automatically when tracking is ready.
+
+You can also use your own folder with two or three synchronized videos of the same duration. Use a browser-friendly format such as H.264 MP4. The dashboard assigns camera numbers in filename order.
+
+### 3. Use the dashboard
+
+- Select one or more IDs under **Active Subjects** to see their tracking boxes across the camera feeds. Use **Clear selection** to show everyone.
+- Check **Detection & Re-ID Events** to see when a person was first detected, matched in another camera, or went out of view.
+- The **2D Map** appears for supported demo sets with camera calibration. The recordings and calibration originate from [EPFL CVLab](https://www.epfl.ch/labs/cvlab/data/data-pom-index-php/).
+- Use **Open video folder** again to start a new session.
+
+## Technologies
+
+| Part | Technology |
+| --- | --- |
+| Web interface | Vue 3, Vite and CSS. The browser plays the videos and draws tracking boxes and IDs over them. |
+| Local server | Node.js calls Python and streams results to the dashboard as newline-delimited JSON (NDJSON). |
+| Video processing | Python and FFmpeg sample frames from each video. The pipeline targets 9 analysis frames per second per camera and processes up to three cameras in parallel. |
+| Detection and Re-ID | YOLO26m (640 × 640) detects people. The ElasticID INT8 model extracts appearance features to match the same person across cameras. |
+| Model execution | ONNX Runtime runs the detector on CUDA when available and the Re-ID model on the CPU. The detector can also run on the CPU. |
+
+The dashboard uses `AI/models/det_mix_yolo26m_640.onnx` and `AI/models/reid_student_int8.onnx`.
+
+## Optional NVIDIA acceleration
+
+CUDA lets the YOLO26m detector use an NVIDIA GPU. The Re-ID model runs on the CPU. If you have a compatible NVIDIA GPU and driver, run this command from the repository folder after the quick start, then restart the dashboard.
 
 ```powershell
-& $reidPython AI/run_reid.py `
-  --camera 'CAM-01=D:/videos/cam1.mp4' `
-  --camera 'CAM-02=D:/videos/cam2.mp4' `
-  --camera 'CAM-03=D:/videos/cam3.mp4' `
-  --tracking AI/output/my-session.json
+& ./AI/.venv/Scripts/python.exe -m pip install --target AI/.runtime/gpu1060 'onnxruntime-gpu[cuda]==1.26.0' 'nvidia-cudnn-cu12==9.10.2.21'
 ```
-
-The command saves the tracking data to `AI/output/my-session.json`.
-
-Install the frontend dependencies with `npm.cmd --prefix frontend ci`, then
-start the local dashboard with `npm.cmd --prefix frontend run dev`. Click
-**Open video folder** and choose the
-folder with synchronized camera videos. Use recordings your browser can play,
-such as H.264 MP4 or WebM. The dashboard runs the AI pipeline,
-plays the original recordings, and replaces `frontend/public/tracking.json` after a
-successful run. It assigns camera IDs in filename order. On a failed run it
-keeps the last successful tracking file. The local server is required for
-processing, including when testing a build with `npm.cmd --prefix frontend run preview`.
-
-### CPU demo on a laptop
-
-To analyze six frames per second, start the dashboard from the repository root.
-
-```powershell
-$env:REID_FPS = '6'
-npm.cmd --prefix frontend run dev
-```
-
-Use short, synchronized recordings for the demo. At 6 FPS, 6 seconds of
-footage per camera takes 36 frames to process. The dashboard plays videos
-at their original frame rate and draws boxes from the analysis samples.
-Use `Remove-Item Env:REID_FPS` before restarting to restore 12 FPS for analysis.
-For the Python command, the equivalent flag is `--fps 6`.
-
-The cross-camera similarity threshold is 0.65. Use `--match-threshold` to
-compare alternatives from the CLI. Similar clothing and long occlusions can
-cause incorrect matches or split a person into multiple IDs.
-
----
-
-## 1. Project Overview
-
-Person re-identification (Re-ID) and multi-object tracking are key
-technologies for intelligent surveillance, smart buildings, retail
-analytics, and security systems.
-
-The goal is not only to track individuals within a camera view, but also
-to recognize the same person across different cameras despite changes
-in viewpoint, illumination, pose, and occlusion.
-
-Deploying such systems in real time on resource-constrained edge
-devices remains challenging.
-
-CAP-28 aims to develop a real-time person tracking and re-identification
-system that runs primarily on edge devices, such as the
-Qualcomm–Arduino platform or other embedded hardware.
-
----
-
-## 2. Project Goals
-
-### Industry Goal
-
-Develop a complete working system for real-time person tracking and
-cross-camera person re-identification.
-
-### Research Goal
-
-Investigate approaches to make the Re-ID and tracking pipeline lighter
-or faster on Qualcomm edge hardware.
-
----
-
-## 3. Proposed System
-
-The system is expected to:
-
-- Detect people in video streams.
-- Maintain individual identities within each camera using multi-object tracking.
-- Extract compact visual embeddings.
-- Associate identities across different cameras.
-- Operate primarily on edge devices.
-- Support communication between multiple devices.
-- Provide visualization and system monitoring.
-
----
-
-## 4. AI Component
-
-The AI component may investigate:
-
-- Lightweight person detectors.
-- Multi-object tracking approaches such as ByteTrack or DeepSORT-style methods.
-- Metric-learning-based person Re-ID models.
-- Efficient embedding architectures.
-
-Potential research directions include:
-
-- Knowledge distillation.
-- Quantization.
-- Pruning.
-- Embedding compression.
-- Joint optimization of tracking and Re-ID.
-
----
-
-## 5. IoT Component
-
-The IoT component will integrate:
-
-- Cameras.
-- Edge hardware.
-- Communication between multiple devices.
-
-The final communication architecture and hardware selection
-will be determined by the project team.
-
----
-
-## 6. Software Engineering Component
-
-The Software Engineering component will develop:
-
-- Real-time processing pipeline.
-- Identity database.
-- Communication services.
-- Visualization dashboard.
-- System monitoring.
-
-Specific technologies and system architecture will be determined
-during project development.
-
----
-
-## 7. Target Evaluation
-
-The system should be evaluated in terms of both recognition/tracking
-performance and edge-computing efficiency.
-
-### Recognition and Tracking Metrics
-
-- Rank-1 accuracy.
-- mAP.
-- IDF1.
-- HOTA.
-
-### Edge Performance Metrics
-
-- FPS.
-- Latency.
-- Memory usage.
-- Model size.
-- Power consumption.
-
----
-
-## 8. Expected Outcome
-
-The final outcome should be a working prototype demonstrating:
-
-- Real-time person tracking.
-- Cross-camera person re-identification.
-- Deployment primarily on edge devices.
-- Analysis of the trade-off between recognition accuracy
-  and edge-computing efficiency.
-
----
-
-## 9. Project Development
-
-This repository is used for collaborative development,
-research, implementation, documentation, and progress tracking.
-
-Detailed system architecture, technology selection, hardware,
-team responsibilities, implementation plans, experiments,
-and other project decisions will be added as the team discusses
-and finalizes them.
-
----
-
-## 10. Project Status
-
-**Status:** Initial Setup
-
-- GitHub repository created.
-- Project requirements documented.
-- Detailed technical design: To be discussed.
-- Hardware selection: To be discussed.
-- AI model selection: To be discussed.
-- System architecture: To be discussed.
-- Team task allocation: To be discussed.
-
----
-
-## 11. Team
-
-Team members, roles, and responsibilities will be updated
-after team discussion.
-
----
-
-## 12. Documentation
-
-Project documentation will be added progressively as the project develops.

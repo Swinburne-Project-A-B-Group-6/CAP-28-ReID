@@ -1,17 +1,18 @@
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { extname, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
+import { groundPlaneFor } from './groundPlane.js'
 
-const run = promisify(execFile)
 const project = fileURLToPath(new URL('../', import.meta.url))
 const ai = join(project, 'AI')
-const publicDir = join(project, 'frontend', 'public')
 const api = '/api/reid'
+const streamType = 'application/x-ndjson'
 const videoTypes = {
   mp4: 'video/mp4',
   m4v: 'video/mp4',
@@ -54,6 +55,8 @@ async function receiveVideos(request, folder, videos) {
   let index = 0
   let remaining = videos[0].size
   let file
+  let hash = createHash('sha256')
+  const inputs = []
   try {
     for await (const chunk of request) {
       let offset = 0
@@ -61,52 +64,95 @@ async function receiveVideos(request, folder, videos) {
         if (index === videos.length) throw new Error('The video upload exceeded its declared size.')
         file ??= await open(paths[index], 'wx')
         const length = Math.min(chunk.length - offset, remaining)
-        await file.writeFile(chunk.subarray(offset, offset + length))
+        const bytes = chunk.subarray(offset, offset + length)
+        await file.writeFile(bytes)
+        hash.update(bytes)
         offset += length
         remaining -= length
         if (remaining === 0) {
           await file.close()
           file = undefined
+          inputs.push({ path: paths[index], hash: hash.digest('hex') })
+          hash = createHash('sha256')
           remaining = videos[++index]?.size
         }
       }
     }
     if (index !== videos.length) throw new Error('The video upload ended early.')
-    return paths
+    return inputs
   } finally {
     await file?.close()
   }
 }
 
-async function processVideos(folder, inputs) {
+function streamTracking(python, args, response, cameras, signal, groundPlane) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(python, [...args, '--cancel-on-stdin-close'], {
+      cwd: project, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
+    })
+    const stop = () => child.stdin.end()
+    child.stdin.on('error', () => {})
+    signal.addEventListener('abort', stop, { once: true })
+    let stderr = ''
+    let protocolError
+    let redirects = {}
+    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-8192) })
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => {
+      if (!line.startsWith('{') || response.destroyed || signal.aborted) return
+      try {
+        const message = JSON.parse(line)
+        if (message.type === 'reconciled') {
+          redirects = message.redirects
+          return
+        }
+        if (message.type === 'start') {
+          message.cameras = message.cameras.map((camera, index) => ({ ...camera, src: cameras[index].src }))
+          message.groundPlane = groundPlane
+          response.writeHead(200, { 'Content-Type': streamType, 'Cache-Control': 'no-store' })
+        }
+        response.write(JSON.stringify(message) + '\n')
+      } catch (error) {
+        protocolError = error
+        stop()
+      }
+    })
+    child.once('error', reject)
+    child.once('close', (code) => {
+      signal.removeEventListener('abort', stop)
+      if (protocolError) reject(protocolError)
+      else if (signal.aborted) reject(signal.reason)
+      else if (code === 0) resolve(redirects)
+      else reject(new Error(stderr.trim().split(/\r?\n/).at(-1) || 'Live tracking ended early.'))
+    })
+    if (signal.aborted) stop()
+  })
+}
+
+async function processVideos(folder, cameras, response, signal, groundPlane) {
   const venv = join(ai, '.venv', ...(process.platform === 'win32' ? ['Scripts', 'python.exe'] : ['bin', 'python']))
   const python = process.env.REID_PYTHON || (existsSync(venv) ? venv : 'python')
   const tracking = join(folder, 'tracking.json')
-  const cameras = inputs.flatMap((input, index) => ['--camera', `CAM-${String(index + 1).padStart(2, '0')}=${input}`])
+  const inputs = cameras.flatMap(({ id, file }) => ['--camera', `${id}=${join(folder, file)}`])
   const fps = process.env.REID_FPS ? ['--fps', process.env.REID_FPS] : []
+  const device = process.env.REID_DEVICE ? ['--device', process.env.REID_DEVICE] : []
+  const args = [join(ai, 'run_reid.py'), ...fps, ...device, ...inputs, '--tracking', tracking]
+  let redirects
   try {
-    await run(python, [join(ai, 'run_reid.py'), ...fps, ...cameras, '--tracking', tracking],
-      { cwd: project, windowsHide: true })
+    redirects = await streamTracking(python, args, response, cameras, signal, groundPlane)
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('Python was not found. Set up the AI environment in README.md.')
     const reason = error.stderr?.trim().split(/\r?\n/).at(-1)
-    throw new Error(reason || 'The Re-ID process failed.')
+    throw new Error(reason || error.message || 'The Re-ID process failed.')
   }
 
-  const json = await readFile(tracking, 'utf8')
-  const data = JSON.parse(json)
-  const id = folder.split(/[\\/]/).at(-1)
-  await mkdir(publicDir, { recursive: true })
-  const pending = join(publicDir, `.${id}.tmp`)
-  try {
-    await writeFile(pending, json, { flag: 'wx' })
-    await rename(pending, join(publicDir, 'tracking.json'))
-  } finally {
-    await rm(pending, { force: true })
-  }
+  const data = JSON.parse(await readFile(tracking, { encoding: 'utf8', signal }))
+  await rm(tracking, { force: true })
   return {
-    ...data,
-    cameras: data.cameras.map((camera) => ({ ...camera, src: `${api}/videos/${id}/${camera.file}` }))
+    redirects,
+    session: {
+      ...data,
+      cameras: data.cameras.map((camera, index) => ({ ...camera, src: cameras[index].src }))
+    }
   }
 }
 
@@ -137,19 +183,19 @@ async function sendVideo(request, response, file) {
 }
 
 export function reidServer() {
-  let busy = false
   let current
-  const cleanup = (folder) => rm(folder, { recursive: true, force: true }).catch(console.warn)
+  const cleanup = (folder) => rm(folder, { recursive: true, force: true, maxRetries: 3 }).catch(console.warn)
 
   async function handle(request, response, next) {
     const path = request.url.split('?')[0]
     if (!path.startsWith(`${api}/`) && path !== api) return next()
 
-    if (request.method === 'GET' && current) {
-      const camera = current.session.cameras.find(({ src }) => src === path)
+    if (request.method === 'GET') {
+      const job = current
+      const camera = job?.controller.signal.aborted ? undefined : job?.cameras?.find(({ src }) => src === path)
       if (camera) {
         try {
-          await sendVideo(request, response, join(current.folder, camera.file))
+          await sendVideo(request, response, join(job.folder, camera.file))
         } catch {
           if (!response.headersSent) reply(response, 404, { error: 'Video unavailable.' })
         }
@@ -165,32 +211,64 @@ export function reidServer() {
     if (origin && origin !== `${protocol}://${request.headers.host}`) {
       return reply(response, 403, { error: 'Open the dashboard from the local Re-ID server.' })
     }
-    if (busy) return reply(response, 409, { error: 'Another folder is being processed.' })
     const videos = uploadMetadata(request)
     if (!videos) return reply(response, 400, { error: 'Choose a folder with at least two video files.' })
+    if (videos.length > 3) {
+      return reply(response, 400, { error: 'Real-time tracking supports up to three cameras.' })
+    }
 
-    busy = true
-    let folder
+    const previous = current
+    const controller = new AbortController()
+    const { signal } = controller
+    let finish
+    const job = { controller, done: new Promise((resolve) => { finish = resolve }) }
+    current = job
+    previous?.controller.abort(new Error('This session was replaced by a new folder.'))
+    if (previous?.completed) void cleanup(previous.folder)
+
+    const disconnect = () => {
+      if (!response.writableFinished) controller.abort(new Error('The dashboard connection closed.'))
+    }
+    const cancelUpload = () => {
+      if (!request.complete) request.destroy()
+    }
+    response.once('close', disconnect)
+    signal.addEventListener('abort', cancelUpload, { once: true })
     try {
-      folder = await mkdtemp(join(tmpdir(), 'cap28-session-'))
+      const folder = job.folder = await mkdtemp(join(tmpdir(), 'cap28-session-'))
+      signal.throwIfAborted()
       const inputs = await receiveVideos(request, folder, videos)
-      const session = await processVideos(folder, inputs)
-      const previous = current
-      current = { folder, session }
-      if (previous) await cleanup(previous.folder)
-      reply(response, 200, session)
+      const cameras = inputs.map(({ path: input }, index) => ({
+        id: `CAM-${String(index + 1).padStart(2, '0')}`,
+        file: basename(input),
+        src: `${api}/videos/${basename(folder)}/${basename(input)}`
+      }))
+      await previous?.done
+      signal.throwIfAborted()
+      job.cameras = cameras
+      const { session, redirects } = await processVideos(folder, cameras, response, signal, groundPlaneFor(inputs, cameras))
+      signal.throwIfAborted()
+      job.completed = true
+      response.end(JSON.stringify({ type: 'complete', session, redirects }) + '\n')
     } catch (error) {
-      if (folder) await cleanup(folder)
-      reply(response, 422, { error: error.message })
+      const message = signal.aborted ? signal.reason.message : error.message
+      if (!response.headersSent) reply(response, signal.aborted ? 409 : 422, { error: message })
+      else if (!response.destroyed) response.end(JSON.stringify({ type: 'error', error: message }) + '\n')
     } finally {
-      busy = false
+      response.off('close', disconnect)
+      signal.removeEventListener('abort', cancelUpload)
+      if (!job.completed && job.folder) await cleanup(job.folder)
+      await previous?.done
+      if (!job.completed && current === job) current = undefined
+      finish()
     }
   }
 
   function register(server) {
     server.middlewares.use(handle)
     server.httpServer?.once('close', () => {
-      if (current) void cleanup(current.folder)
+      if (current?.completed) void cleanup(current.folder)
+      else current?.controller.abort(new Error('The dashboard server closed.'))
     })
   }
   return { name: 'cap28-reid', configureServer: register, configurePreviewServer: register }
