@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { subjectColor } from '../subjectColor.js'
 
 const props = defineProps({
   session: { type: Object, required: true },
@@ -77,12 +78,12 @@ const people = computed(() => {
   <figure>
     <figcaption>2D Map</figcaption>
     <div class="ground-map">
-      <div class="ground-map-grid" :style="mapStyle">
+      <div class="ground-map-surface" :style="mapStyle">
         <span
           v-for="{ id, x, y } in people"
           :key="id"
           class="ground-marker"
-          :style="{ left: x + '%', top: y + '%' }"
+          :style="{ left: x + '%', top: y + '%', backgroundColor: subjectColor(id) }"
         >ID {{ id }}</span>
       </div>
     </div>
@@ -98,23 +99,19 @@ const people = computed(() => {
   border-radius: 0.25rem;
   background: #eff3f6;
 }
-.ground-map-grid {
+.ground-map-surface {
   position: relative;
-  background-color: #f8fafc;
-  background-image:
-    linear-gradient(to right, #e2e8f0 1px, transparent 1px),
-    linear-gradient(to bottom, #e2e8f0 1px, transparent 1px);
-  background-size: 1.5rem 1.5rem;
+  background: #f8fafc;
   border: 1px solid #cbd5e1;
+  border-radius: 0.375rem;
 }
 .ground-marker {
   position: absolute;
   transform: translate(-50%, -50%);
   padding: 0.15rem 0.35rem;
-  border: 1px solid #15803d;
+  border: 1px solid #0f172a55;
   border-radius: 1rem;
-  background: #bbf7d0;
-  color: #14532d;
+  color: #0f172a;
   white-space: nowrap;
   font-size: 0.75rem;
   font-weight: 600;

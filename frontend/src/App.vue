@@ -13,7 +13,10 @@ const selectedIds = ref(new Set())
 const subjectSlots = shallowRef([])
 const loading = ref(false)
 const error = ref('')
-const playing = ref(true)
+const playbackReady = ref(false)
+const videosReady = ref(false)
+const paused = ref(false)
+const cameraFeeds = ref(null)
 const pendingBoxes = shallowRef(null)
 let activeRequest
 
@@ -79,7 +82,14 @@ function showSession(result) {
   session.value = result
   sessionVersion.value++
   frame.value = 0
+  playbackReady.value = false
+  videosReady.value = false
+  paused.value = false
   selectedIds.value.clear()
+}
+
+function seekPlayback(seconds) {
+  cameraFeeds.value?.seekBy(seconds, loading.value ? session.value.availableUntil : Infinity)
 }
 
 function remapSelection(redirects) {
@@ -100,10 +110,10 @@ async function readLiveSession(response, signal) {
       const message = JSON.parse(line)
       if (message.type === 'start') {
         const makeCameraMap = () => Object.fromEntries(message.cameras.map(({ id }) => [id, {}]))
-        playing.value = false
         pendingBoxes.value = reactive(makeCameraMap())
         showSession(reactive({
           startedAt: Date.now(),
+          availableUntil: 0,
           fps: message.fps,
           cameras: message.cameras,
           tracks: makeCameraMap(),
@@ -119,15 +129,12 @@ async function readLiveSession(response, signal) {
           else (tracks[id] ??= {})[frame] = box
         }
         if (unassigned.length) unnamed[frame] = unassigned
-        for (const oldFrame of Object.keys(unnamed)) {
-          if (Number(oldFrame) < frame - session.value.fps * 4) delete unnamed[oldFrame]
-        }
         const { cameras, fps } = session.value
         latestFrames[cameraId] = frame
+        const availableFrame = Math.min(...cameras.map(({ id }) => latestFrames[id] ?? -1))
+        session.value.availableUntil = Math.max(0, availableFrame / fps)
         // Give frame results time to arrive before playback reaches them.
-        if (!playing.value && cameras.every(({ id }) => latestFrames[id] >= fps * 0.6)) {
-          playing.value = true
-        }
+        if (availableFrame >= fps * 0.6) playbackReady.value = true
       } else if (message.type === 'merge') {
         for (const tracks of Object.values(session.value.tracks)) {
           for (const [previous, [current]] of Object.entries(message.redirects)) {
@@ -161,7 +168,6 @@ async function openSession(event) {
   activeRequest = undefined
   showSession(null)
   pendingBoxes.value = null
-  playing.value = false
   loading.value = false
   error.value = ''
   const videos = files.filter(({ name }) => videoExtension.test(name))
@@ -207,7 +213,7 @@ async function openSession(event) {
   } finally {
     if (request === activeRequest) {
       activeRequest = undefined
-      playing.value = true
+      playbackReady.value = Boolean(session.value)
       pendingBoxes.value = null
       loading.value = false
     }
@@ -222,23 +228,35 @@ async function openSession(event) {
         <h1>CAP-28 Multi-Camera Re-ID</h1>
         <p v-if="session" class="session-date">{{ formatSessionDate(session.startedAt) }}</p>
       </div>
-      <label class="file-picker">
-        Open video folder
-        <input type="file" webkitdirectory @change="openSession" />
-      </label>
+      <div class="header-actions">
+        <div v-if="session" class="playback-controls">
+          <button type="button" :disabled="!videosReady || !playbackReady" @click="seekPlayback(-5)">−5s</button>
+          <button type="button" :disabled="!videosReady || !playbackReady" @click="paused = !paused">
+            {{ paused ? 'Play' : 'Pause' }}
+          </button>
+          <button type="button" :disabled="!videosReady || !playbackReady" @click="seekPlayback(5)">+5s</button>
+        </div>
+        <label class="file-picker">
+          Open video folder
+          <input type="file" webkitdirectory @change="openSession" />
+        </label>
+      </div>
     </header>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="loading && !playing" role="status">Starting real-time tracking…</p>
+    <p v-if="loading && !playbackReady" role="status">Starting real-time tracking…</p>
     <p v-else-if="!session && !error">Choose a folder containing synchronized camera videos.</p>
 
     <template v-if="session">
       <CameraFeeds
+        ref="cameraFeeds"
         :key="sessionVersion"
         :session="session"
         :selected-ids="selectedIds"
-        :playing="playing"
+        :playing="playbackReady && !paused"
         :pending-boxes="pendingBoxes"
         @frame="frame = $event"
+        @ready="videosReady = true"
+        @ended="paused = true"
         @video-error="showVideoError"
       />
       <section aria-labelledby="active-subjects">

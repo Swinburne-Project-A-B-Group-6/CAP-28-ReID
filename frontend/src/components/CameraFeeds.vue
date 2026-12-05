@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import GroundMap from './GroundMap.vue'
+import { subjectColor } from '../subjectColor.js'
 
 const props = defineProps({
   session: { type: Object, required: true },
@@ -8,7 +9,7 @@ const props = defineProps({
   playing: { type: Boolean, default: true },
   pendingBoxes: { type: Object, default: null }
 })
-const emit = defineEmits(['frame', 'video-error'])
+const emit = defineEmits(['frame', 'ready', 'ended', 'video-error'])
 
 const { cameras, fps: analysisFps, tracks } = props.session
 const widestRatio = Math.max(...cameras.map(({ width, height }) => width / height), props.session.groundPlane ? 1.25 : 0)
@@ -32,6 +33,7 @@ const visibleBoxes = computed(() => cameras.map((camera, index) => {
       id,
       key,
       style: {
+        '--subject-color': subjectColor(id),
         left: `${left / width * 100}%`,
         top: `${top / height * 100}%`,
         width: `${(right - left) / width * 100}%`,
@@ -48,7 +50,12 @@ const visibleBoxes = computed(() => cameras.map((camera, index) => {
 
 onMounted(() => {
   watch(() => props.playing, (playing) => {
-    if (playing) videos.forEach((video) => video?.play().catch(() => {}))
+    if (!playing) {
+      videos.forEach((video) => video?.pause())
+      return
+    }
+    if (videos[0]?.ended) videos.forEach((video) => { video.currentTime = 0 })
+    videos.forEach((video) => video?.play().catch(() => {}))
   }, { immediate: true })
 
   videos.forEach((video, index) => {
@@ -74,7 +81,8 @@ onBeforeUnmount(() => {
 })
 
 function setTrackingFrame(time, index) {
-  const frame = Math.floor(time * analysisFps + 1e-6)
+  const lastFrame = (cameras[index].frameCount ?? Infinity) - 1
+  const frame = Math.min(Math.floor(time * analysisFps + 1e-6), lastFrame)
   frameIndexes.value[index] = frame
   if (index === 0) emit('frame', frame)
 }
@@ -82,16 +90,30 @@ function setTrackingFrame(time, index) {
 function handleTimeUpdate(event, index) {
   const video = event.currentTarget
   if (typeof video.requestVideoFrameCallback !== 'function') setTrackingFrame(video.currentTime, index)
-  if (index === 0 && !video.ended) synchronizePlayback(video.currentTime)
+  if (index === 0 && !video.seeking && !video.ended) synchronizePlayback(video.currentTime)
 }
 
 function synchronizePlayback(time) {
   for (const video of videos.slice(1)) {
-    if (video?.readyState && Math.abs(video.currentTime - time) > 0.15) {
+    if (video?.readyState && !video.seeking && Math.abs(video.currentTime - time) > 0.15) {
       video.currentTime = time
     }
   }
 }
+
+function checkVideoMetadata() {
+  if (cameras.every((_, index) => Number.isFinite(videos[index]?.duration))) emit('ready')
+}
+
+function seekBy(seconds, availableUntil) {
+  const now = videos[0].currentTime
+  const duration = Math.min(...videos.map((video) => video.duration))
+  const time = seconds < 0 ? Math.max(0, now + seconds) : Math.min(now + seconds, duration, availableUntil)
+  if (seconds > 0 && time <= now) return
+  videos.forEach((video) => { video.currentTime = time })
+}
+
+defineExpose({ seekBy })
 </script>
 
 <template>
@@ -111,8 +133,11 @@ function synchronizePlayback(time) {
           <video
             :ref="(video) => { videos[index] = video }"
             :src="camera.src"
+            @loadedmetadata="checkVideoMetadata"
             @loadeddata="handleTimeUpdate($event, index)"
             @timeupdate="handleTimeUpdate($event, index)"
+            @seeked="setTrackingFrame($event.currentTarget.currentTime, index)"
+            @ended="index === 0 && emit('ended')"
             @error="emit('video-error', camera.id)"
             muted
             playsinline
