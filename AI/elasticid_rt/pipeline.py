@@ -36,7 +36,7 @@ class Pipeline:
         if hi.any():
             feats[hi] = budget(self.encoder.embed_boxes(img_bgr, boxes[hi]), self.dim, self.precision)
         warp = self.gmc.apply(img_bgr) if self.gmc is not None else None
-        tracks = self.tracker.update(boxes, scores, feats, warp=warp)
+        tracks = self.tracker.update(boxes, scores, feats, warp=warp, frame_width=img_bgr.shape[1])
         return [
             (int(track.tid), [round(float(value), 1) for value in track.det_box])
             for track in tracks

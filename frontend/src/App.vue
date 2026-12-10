@@ -89,7 +89,10 @@ function showSession(result) {
 }
 
 function seekPlayback(seconds) {
-  cameraFeeds.value?.seekBy(seconds, loading.value ? session.value.availableUntil : Infinity)
+  if (!session.value) return
+  const { availableUntil, bufferFrames, fps } = session.value
+  const seekLimit = loading.value ? Math.max(0, availableUntil - bufferFrames / fps) : Infinity
+  cameraFeeds.value?.seekBy(seconds, seekLimit)
 }
 
 function remapSelection(redirects) {
@@ -115,6 +118,7 @@ async function readLiveSession(response, signal) {
           startedAt: Date.now(),
           availableUntil: 0,
           fps: message.fps,
+          bufferFrames: message.bufferFrames ?? Math.ceil(message.fps * 0.6),
           cameras: message.cameras,
           tracks: makeCameraMap(),
           groundPlane: message.groundPlane
@@ -123,18 +127,34 @@ async function readLiveSession(response, signal) {
         const { cameraId, frame, boxes } = message
         const tracks = session.value.tracks[cameraId]
         const unnamed = pendingBoxes.value[cameraId]
-        const unassigned = []
-        for (const { id, box } of boxes) {
-          if (id === null) unassigned.push(box)
+        if (message.replace) {
+          for (const samples of Object.values(tracks)) delete samples[frame]
+          delete unnamed[frame]
+        }
+        const unassigned = {}
+        for (const [index, { id, trackId, box }] of boxes.entries()) {
+          if (id === null) unassigned[trackId ?? -index - 1] = box
           else (tracks[id] ??= {})[frame] = box
         }
-        if (unassigned.length) unnamed[frame] = unassigned
-        const { cameras, fps } = session.value
-        latestFrames[cameraId] = frame
+        if (Object.keys(unassigned).length) unnamed[frame] = unassigned
+        const { cameras, fps, bufferFrames } = session.value
+        latestFrames[cameraId] = Math.max(latestFrames[cameraId] ?? -1, frame)
         const availableFrame = Math.min(...cameras.map(({ id }) => latestFrames[id] ?? -1))
         session.value.availableUntil = Math.max(0, availableFrame / fps)
-        // Give frame results time to arrive before playback reaches them.
-        if (availableFrame >= fps * 0.6) playbackReady.value = true
+        if (availableFrame >= bufferFrames) playbackReady.value = true
+      } else if (message.type === 'assign') {
+        const { cameraId, trackId, id, fromFrame, frame } = message
+        const unnamed = pendingBoxes.value[cameraId]
+        const tracks = session.value.tracks[cameraId]
+        const assigned = tracks[id] ??= {}
+        for (let index = fromFrame; index < frame; index++) {
+          const pending = unnamed[index]
+          if (!pending?.[trackId]) continue
+
+          assigned[index] = pending[trackId]
+          delete pending[trackId]
+          if (!Object.keys(pending).length) delete unnamed[index]
+        }
       } else if (message.type === 'merge') {
         for (const tracks of Object.values(session.value.tracks)) {
           for (const [previous, [current]] of Object.entries(message.redirects)) {
@@ -251,6 +271,7 @@ async function openSession(event) {
         ref="cameraFeeds"
         :key="sessionVersion"
         :session="session"
+        :active-ids="activeSubjects"
         :selected-ids="selectedIds"
         :playing="playbackReady && !paused"
         :pending-boxes="pendingBoxes"
@@ -274,7 +295,7 @@ async function openSession(event) {
               :aria-pressed="selectedIds.has(id)"
               @click="toggleSubject(id)"
             >
-              <strong>ID {{ id }}</strong>
+              <strong>{{ id }}</strong>
             </button>
           </div>
         </div>

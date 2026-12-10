@@ -35,7 +35,7 @@ You can also use your own folder with two or three synchronized videos of the sa
 
 ### 3. Use the dashboard
 
-- Use **−5s**, **Pause/Play**, and **+5s** to review the same moment across all cameras. Forward seeking stops at the latest processed point while tracking is running.
+- Use **−5s**, **Pause/Play**, and **+5s** to review the same moment across all cameras. While tracking runs, forward seeking keeps the playback buffer (about 1.9 seconds at 9 FPS). Once tracking finishes, you can seek to the end.
 - Select one or more IDs under **Active Subjects** to see their tracking boxes across the camera feeds. Use **Clear selection** to show everyone.
 - Check **Detection & Re-ID Events** to see when a person was first detected, matched in another camera, or went out of view.
 - The **2D Map** appears for supported demo sets with camera calibration. The recordings and calibration originate from [EPFL CVLab](https://www.epfl.ch/labs/cvlab/data/data-pom-index-php/).

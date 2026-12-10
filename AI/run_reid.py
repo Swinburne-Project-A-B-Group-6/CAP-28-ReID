@@ -33,6 +33,7 @@ def parse_args():
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto",
                         help="device for person detection (default: %(default)s)")
     parser.add_argument("--cancel-on-stdin-close", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--ground-plane", type=json.loads, help=argparse.SUPPRESS)
     parser.add_argument("--match-threshold", type=float, default=0.65,
                         help="cross-camera similarity threshold (default: %(default)s)")
     args = parser.parse_args()
@@ -52,9 +53,12 @@ def parse_args():
     return args
 
 
-def build_session(cameras, global_ids, fps):
+def build_session(cameras, global_ids, fps, reviewed=None):
     tracks = {}
     for camera in cameras:
+        if reviewed is not None:
+            tracks[camera.id] = reviewed[camera.id]
+            continue
         boxes = defaultdict(dict)
         tracks[camera.id] = boxes
         for track in camera.tracks:
@@ -106,7 +110,7 @@ def run(args):
     from live_tracking import LiveTracking
     from reidentify import associate
 
-    live = LiveTracking(args.camera, args.fps, args.match_threshold)
+    live = LiveTracking(args.camera, args.fps, args.match_threshold, args.ground_plane)
     if args.cancel_on_stdin_close:
         def watch_connection():
             os.read(sys.stdin.fileno(), 1)
@@ -137,8 +141,11 @@ def run(args):
                              f"decoded {camera.frame_count}")
 
     local_tracks = [track for camera in cameras for track in camera.tracks]
-    global_ids = associate(local_tracks, args.match_threshold)
-    data = build_session(cameras, global_ids, args.fps)
+    if live.review_frames:
+        live.repair_frames(min(live.latest_frames.values()))
+    global_ids = {} if live.repaired else associate(local_tracks, args.match_threshold, spatial_links=live.spatial_links)
+    reviewed = live.reviewed_tracks() if live.repaired else None
+    data = build_session(cameras, global_ids, args.fps, reviewed)
     args.tracking.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".reid-", dir=args.tracking.parent) as tracking_temp:
         staged_tracking = Path(tracking_temp) / "tracking.json"
@@ -148,8 +155,9 @@ def run(args):
         else:
             os.link(staged_tracking, args.tracking)
 
-    live.send({"type": "reconciled", "redirects": live.final_redirects(global_ids)})
-    print(f"Tracking ({len(set(global_ids.values()))} global IDs): {args.tracking}", file=sys.stderr, flush=True)
+    live.send({"type": "reconciled", "redirects": {} if live.repaired else live.final_redirects(global_ids)})
+    identity_count = len({identity for tracks in data["tracks"].values() for identity in tracks})
+    print(f"Tracking ({identity_count} global IDs): {args.tracking}", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

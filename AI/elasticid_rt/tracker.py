@@ -66,6 +66,15 @@ def iou_matrix(a, b):
     return inter / (area_a[:, None] + area_b[None, :] - inter + 1e-9)
 
 
+def same_edge_detection(first, second, width):
+    same_edge = max(first[0], second[0]) <= 1 or min(first[2], second[2]) >= width - 1
+    if not same_edge:
+        return False
+    intersection = np.prod(np.maximum(0, np.minimum(first[2:], second[2:]) - np.maximum(first[:2], second[:2])))
+    smaller_area = min(np.prod(first[2:] - first[:2]), np.prod(second[2:] - second[:2]))
+    return smaller_area > 0 and intersection >= 0.85 * smaller_area
+
+
 def linear_assignment(cost, thresh):
     n, m = cost.shape
     if n == 0 or m == 0:
@@ -193,10 +202,11 @@ class ElasticTracker:
         self.kf = KalmanFilterXYWH()
         self.tracks, self.pool, self.frame, self.next_id = [], [], 0, 1
 
-    def _relink(self):
-        """Stage 5: new tracks that just reached relink_hits matches vs. lost people (lost tracks + the pool of tracks
-        dropped after track_buffer), one decision per new track. Gate: the lost person was last seen before the new track
-        started, within relink_max_gap_s, near enough for the time unseen, at a similar box height."""
+    def _relink(self, frame_width=None):
+        """Compare each new track with nearby lost tracks of similar box height.
+
+        Allow a short overlap when two detections cover the same person at the image edge.
+        """
         c = self.cfg
         due = [t for t in self.tracks if t.relink_pending and t.activated and t.last_frame == self.frame and t.hits >= c.relink_hits]
         if not due:
@@ -208,17 +218,29 @@ class ElasticTracker:
         if not cands:
             return
         ctr = lambda b: np.array([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2])
+        new_descriptors = np.stack([track.descriptor() for track in due])
+        old_descriptors = np.stack([track.descriptor() for track in cands])
         allowed = np.zeros((len(due), len(cands)), bool)
         for i, t in enumerate(due):
             h_t = t.det_box[3] - t.det_box[1]
             for j, L in enumerate(cands):
                 h_l = max(L.anchor[3] - L.anchor[1], 1e-6)
-                if L.last_frame >= t.start_frame or not 0.5 <= h_t / h_l <= 2.0:
+                if not 0.5 <= h_t / h_l <= 2.0:
                     continue
+                if L.last_frame >= t.start_frame:
+                    # The new track has not been shown yet. At the image edge a
+                    # clipped person can briefly have two nested detections.
+                    overlap_frames = L.last_frame - t.start_frame + 1
+                    if overlap_frames > max(1, round(0.35 * self.fps)) or frame_width is None:
+                        continue
+                    if not same_edge_detection(L.det_box, t.det_box, frame_width):
+                        continue
+                    appearance_distance = (1 - new_descriptors[i] @ old_descriptors[j]) / 2
+                    if appearance_distance > c.relink_thresh - c.relink_margin:
+                        continue
                 reach = (c.relink_base + c.relink_speed * (self.frame - L.last_frame) / self.fps) * max(h_t, h_l)
                 allowed[i, j] = np.linalg.norm(ctr(t.det_box) - ctr(L.anchor)) <= reach
-        for i, j in relink_match(np.stack([t.descriptor() for t in due]), np.stack([L.descriptor() for L in cands]),
-                                 allowed, c.relink_thresh, c.relink_margin):
+        for i, j in relink_match(new_descriptors, old_descriptors, allowed, c.relink_thresh, c.relink_margin):
             t, L = due[i], cands[j]
             t.tid, t.hits = L.tid, t.hits + L.hits          # the new track carries the old ID from now on
             L.state = 'removed'
@@ -234,7 +256,13 @@ class ElasticTracker:
         iou_d = 1 - iou_matrix([t.xyxy for t in tracks], boxes)
         if not self.use_reid or len(tracks) == 0 or len(boxes) == 0:
             return iou_d
-        emb_d = (1 - np.stack([t.feat for t in tracks]) @ feats.T) / 2
+        # Motion predictions can drift while a person is hidden. Use the last
+        # observed box as a second position reference when recovering the track.
+        lost = [i for i, track in enumerate(tracks) if track.state == 'lost']
+        if lost:
+            anchor_d = 1 - iou_matrix([tracks[i].anchor for i in lost], boxes)
+            iou_d[lost] = np.minimum(iou_d[lost], anchor_d)
+        emb_d = (1 - np.stack([t.descriptor() for t in tracks]) @ feats.T) / 2
         far = iou_d > self.cfg.proximity_thresh
         if self.cfg.app_weight > 0:          # weighted fusion; appearance only counts for nearby boxes
             w = self.cfg.app_weight
@@ -242,7 +270,7 @@ class ElasticTracker:
         gated = np.where((emb_d > self.cfg.appearance_thresh) | far, 1.0, emb_d)   # BoT-SORT: min(IoU, gated appearance)
         return np.minimum(iou_d, gated)
 
-    def update(self, boxes, scores, feats=None, warp=None):
+    def update(self, boxes, scores, feats=None, warp=None, *, frame_width=None):
         c, self.frame = self.cfg, self.frame + 1
         boxes = np.asarray(boxes, float).reshape(-1, 4)
         scores = np.asarray(scores, float).reshape(-1)
@@ -304,7 +332,7 @@ class ElasticTracker:
 
         # 5. re-link
         if self.relink:
-            self._relink()
+            self._relink(frame_width)
 
         for t in self.tracks:
             if t.state == 'lost' and self.frame - t.last_frame > c.track_buffer:

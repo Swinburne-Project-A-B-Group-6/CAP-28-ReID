@@ -13,6 +13,7 @@ class Track:
     local_id: int
     boxes: dict[int, tuple[int, int, int, int]] = field(default_factory=dict)
     embeddings: list[np.ndarray] = field(default_factory=list)
+    embedding_frames: list[int] = field(default_factory=list)
 
 
 @dataclass

@@ -24,7 +24,7 @@ class TrackerConfig:
     max_det: int = 1000
     # association
     match_thresh: float = 0.8         # max fused cost of a stage-1 match
-    proximity_thresh: float = 0.5     # appearance counts only when IoU distance <= this (box overlaps the prediction)
+    proximity_thresh: float = 0.75    # consider appearance when IoU with the predicted or last seen box is at least 0.25
     appearance_thresh: float = 0.25   # appearance distance (1 - cos) / 2 above this is ignored (cos < 0.5)
     app_weight: float = 0.0           # 0 = BoT-SORT min(IoU, gated appearance); > 0 = weighted fusion
     feat_ema: float = 0.9             # smoothing of each track's appearance feature

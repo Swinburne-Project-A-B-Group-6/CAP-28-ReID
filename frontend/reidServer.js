@@ -135,7 +135,8 @@ async function processVideos(folder, cameras, response, signal, groundPlane) {
   const inputs = cameras.flatMap(({ id, file }) => ['--camera', `${id}=${join(folder, file)}`])
   const fps = process.env.REID_FPS ? ['--fps', process.env.REID_FPS] : []
   const device = process.env.REID_DEVICE ? ['--device', process.env.REID_DEVICE] : []
-  const args = [join(ai, 'run_reid.py'), ...fps, ...device, ...inputs, '--tracking', tracking]
+  const calibration = groundPlane ? ['--ground-plane', JSON.stringify(groundPlane)] : []
+  const args = [join(ai, 'run_reid.py'), ...fps, ...device, ...calibration, ...inputs, '--tracking', tracking]
   let redirects
   try {
     redirects = await streamTracking(python, args, response, cameras, signal, groundPlane)

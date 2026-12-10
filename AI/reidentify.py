@@ -19,7 +19,7 @@ def similarity(a: np.ndarray, b: np.ndarray) -> float:
                   + np.quantile(scores.max(axis=0), 0.65)) / 2)
 
 
-def associate(tracks: list[Track], threshold: float) -> dict[tuple[str, int], int]:
+def associate(tracks: list[Track], threshold: float, *, use_recent=False, spatial_links=frozenset()) -> dict[tuple[str, int], int]:
     samples = [appearance_samples(track) for track in tracks]
     scores = {}
     conflicts = set()
@@ -33,14 +33,23 @@ def associate(tracks: list[Track], threshold: float) -> dict[tuple[str, int], in
             continue
         if samples[a] is None or samples[b] is None:
             continue
-        score = scores[a, b] = similarity(samples[a], samples[b])
+        score = similarity(samples[a], samples[b])
+        if use_recent and max(len(samples[a]), len(samples[b])) > 6:
+            # Require a higher score when only the newest observations agree.
+            recent_score = similarity(samples[a][-6:], samples[b][-6:]) - 0.02
+            score = max(score, recent_score)
+        keys = ((first.camera_id, first.local_id), (second.camera_id, second.local_id))
+        spatial_match = tuple(sorted(keys)) in spatial_links
+        if spatial_match:
+            score = max(score, threshold)
+        scores[a, b] = score
         required = min(1.0, threshold + 0.05) if same_camera else threshold
         if score >= required:
-            candidates.append((score, a, b))
+            candidates.append((spatial_match, score, a, b))
 
     groups = {index: {index} for index in range(len(tracks))}
     owner = list(groups)
-    for _, a, b in sorted(candidates, key=lambda candidate: (-candidate[0], candidate[1], candidate[2])):
+    for _, _, a, b in sorted(candidates, key=lambda candidate: (-candidate[0], -candidate[1], candidate[2], candidate[3])):
         first, second = owner[a], owner[b]
         if first == second:
             continue
